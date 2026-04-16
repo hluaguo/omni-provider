@@ -1,6 +1,6 @@
 # Omni-Provider
 
-A unified, provider-agnostic LLM client with zero agent abstractions. Bring your own orchestration.
+A unified, provider-agnostic LLM client for Go with zero agent abstractions. Bring your own orchestration.
 
 ## Overview
 
@@ -16,19 +16,24 @@ This library provides a single, consistent interface to multiple LLM providers (
 ## Project Structure
 
 ```
-src/
+omni-provider/
 ├── providers/           # Provider implementations
-│   ├── base.ts         # Abstract provider interface
-│   ├── openai.ts       # OpenAI provider
-│   ├── anthropic.ts    # Anthropic provider
-│   ├── google.ts       # Google Gemini provider
-│   └── ...
+│   ├── openai/         # OpenAI provider
+│   ├── anthropic/      # Anthropic provider
+│   ├── google/         # Google Gemini provider
+│   └── provider.go     # LLMProvider interface
 ├── types/              # Shared type definitions
-│   ├── message.ts      # Message types (universal)
-│   ├── response.ts     # Response types
-│   └── provider.ts     # Provider configuration types
+│   ├── message.go      # Message types (universal)
+│   ├── response.go     # Response types
+│   └── provider.go     # Provider configuration types
 ├── errors/             # Error classes
-└── index.ts            # Main exports
+│   └── errors.go
+├── factory.go          # Provider factory
+├── omniprovider.go     # Main exports
+└── examples/           # Usage examples
+    ├── basic/
+    ├── streaming/
+    └── multi-provider/
 ```
 
 ## Core Concepts
@@ -37,16 +42,18 @@ src/
 
 All providers implement the same base interface:
 
-```typescript
-interface LLMProvider {
-  // Unified chat completion
-  chat(messages: Message[], options?: ChatOptions): Promise<ChatResponse>;
-  
-  // Streaming support
-  stream(messages: Message[], options?: ChatOptions): AsyncIterable<StreamChunk>;
-  
-  // Provider-native access (escape hatch)
-  native: NativeClient;
+```go
+type LLMProvider interface {
+    // Unified chat completion
+    Chat(ctx context.Context, messages []Message, opts *ChatOptions) (*ChatResponse, error)
+    
+    // Streaming support
+    Stream(ctx context.Context, messages []Message, opts *ChatOptions) (<-chan StreamChunk, error)
+    
+    // Type-safe native access
+    AsOpenAI() (interface{}, bool)
+    AsAnthropic() (interface{}, bool)
+    AsGoogle() (interface{}, bool)
 }
 ```
 
@@ -54,23 +61,24 @@ interface LLMProvider {
 
 Universal message format across all providers:
 
-```typescript
-type Message = 
-  | { role: 'system'; content: string }
-  | { role: 'user'; content: string | ContentPart[] }
-  | { role: 'assistant'; content: string | ContentPart[]; toolCalls?: ToolCall[] }
-  | { role: 'tool'; toolCallId: string; content: string };
+```go
+type Message struct {
+    Role      Role         // system, user, assistant, tool
+    Content   interface{}  // string or []ContentPart
+    ToolCalls []ToolCall   // For assistant messages
+    ToolCallID string      // For tool role messages
+}
 ```
 
 ### Response Format
 
 Normalized response with provider-specific metadata:
 
-```typescript
-interface ChatResponse {
-  message: Message;
-  usage: { promptTokens: number; completionTokens: number };
-  raw: unknown; // Provider-native response (escape hatch)
+```go
+type ChatResponse struct {
+    Message Message     // Assistant response
+    Usage   Usage       // Token usage
+    Raw     interface{} // Provider-native response (escape hatch)
 }
 ```
 
@@ -78,35 +86,43 @@ interface ChatResponse {
 
 ### Basic Usage
 
-```typescript
-import { createProvider } from 'omni-provider';
+```go
+import omniprovider "github.com/example/omni-provider"
 
-const provider = createProvider('openai', { apiKey: '...' });
+provider := omniprovider.New(omniprovider.Config{
+    Provider: "openai",
+    APIKey:   os.Getenv("OPENAI_API_KEY"),
+})
 
-const response = await provider.chat([
-  { role: 'system', content: 'You are helpful.' },
-  { role: 'user', content: 'Hello!' }
-]);
+resp, err := provider.Chat(ctx, []omniprovider.Message{
+    {Role: omniprovider.RoleSystem, Content: "You are helpful."},
+    {Role: omniprovider.RoleUser, Content: "Hello!"},
+}, nil)
 ```
 
 ### Multi-Provider
 
-```typescript
-const openai = createProvider('openai', { apiKey: '...' });
-const anthropic = createProvider('anthropic', { apiKey: '...' });
+```go
+openai := omniprovider.New(omniprovider.Config{
+    Provider: "openai",
+    APIKey:   openaiKey,
+})
+anthropic := omniprovider.New(omniprovider.Config{
+    Provider: "anthropic",
+    APIKey:   anthropicKey,
+})
 
 // Same API, different providers
-const [o, a] = await Promise.all([
-  openai.chat([{ role: 'user', content: 'Hi' }]),
-  anthropic.chat([{ role: 'user', content: 'Hi' }])
-]);
+resp1, _ := openai.Chat(ctx, messages, nil)
+resp2, _ := anthropic.Chat(ctx, messages, nil)
 ```
 
 ### Streaming
 
-```typescript
-for await (const chunk of provider.stream(messages)) {
-  process.stdout.write(chunk.delta);
+```go
+chunks, err := provider.Stream(ctx, messages, nil)
+for chunk := range chunks {
+    fmt.Print(chunk.Delta)
 }
 ```
 
@@ -114,10 +130,12 @@ for await (const chunk of provider.stream(messages)) {
 
 When you need provider-specific features:
 
-```typescript
+```go
 // Escape hatch to native SDK
-const openaiClient = provider.native;
-const response = await openaiClient.beta.chat.completions.parse({...});
+if openaiClient, ok := provider.AsOpenAI(); ok {
+    client := openaiClient.(*openai.Client)
+    // Use native SDK methods
+}
 ```
 
 ## Design Decisions
@@ -152,10 +170,10 @@ This library intentionally avoids these. You know your use case better than we d
 
 ## Adding New Providers
 
-1. Create `src/providers/{name}.ts`
+1. Create `providers/{name}/provider.go`
 2. Implement `LLMProvider` interface
-3. Add to `createProvider()` factory
-4. Export types in `src/index.ts`
+3. Add to `factory.go`
+4. Export types in `omniprovider.go`
 
 See existing providers for implementation patterns.
 
@@ -164,17 +182,17 @@ See existing providers for implementation patterns.
 Test against multiple providers:
 
 ```bash
-# Run tests against all configured providers
-npm test:providers
+# Run all tests
+go test ./...
 
-# Test specific provider
-PROVIDER=openai npm test
+# Run tests for specific package
+go test ./providers/openai
 ```
 
 ## Dependencies
 
 Keep dependencies minimal:
-- Only include official provider SDKs as optional peer dependencies
+- Only include official provider SDKs
 - No heavy framework dependencies
 - Users install only what they need
 
@@ -182,14 +200,15 @@ Keep dependencies minimal:
 
 All errors extend `ProviderError`:
 
-```typescript
-import { ProviderError, RateLimitError, AuthenticationError } from 'omni-provider';
+```go
+import "github.com/example/omni-provider/errors"
 
-try {
-  await provider.chat(messages);
-} catch (err) {
-  if (err instanceof RateLimitError) {
+switch err.(type) {
+case *errors.RateLimitError:
     // Handle rate limiting
-  }
+    time.Sleep(time.Second * 10)
+case *errors.AuthenticationError:
+    // Handle auth failure
+    log.Fatal("Invalid API key")
 }
 ```
