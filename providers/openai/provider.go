@@ -2,25 +2,20 @@ package openai
 
 import (
 	"context"
-	"fmt"
+	"strings"
 
 	"github.com/example/omni-provider/errors"
 	"github.com/example/omni-provider/types"
-	oai "github.com/sashabaranov/go-openai"
+	"github.com/openai/openai-go"
+	"github.com/openai/openai-go/option"
+	"github.com/openai/openai-go/packages/param"
 )
-
-func stringFromInterface(v interface{}) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprintf("%v", v)
-}
 
 const providerName = "openai"
 
 // Provider implements the LLMProvider interface for OpenAI
 type Provider struct {
-	client *oai.Client
+	client openai.Client
 	config Config
 }
 
@@ -32,16 +27,18 @@ type Config struct {
 
 // New creates a new OpenAI provider
 func New(cfg Config) *Provider {
-	clientConfig := oai.DefaultConfig(cfg.APIKey)
+	opts := []option.RequestOption{
+		option.WithAPIKey(cfg.APIKey),
+	}
 	if cfg.BaseURL != "" {
-		clientConfig.BaseURL = cfg.BaseURL
+		opts = append(opts, option.WithBaseURL(cfg.BaseURL))
 	}
 	if cfg.Organization != "" {
-		clientConfig.OrgID = cfg.Organization
+		opts = append(opts, option.WithHeader("OpenAI-Organization", cfg.Organization))
 	}
 
 	return &Provider{
-		client: oai.NewClientWithConfig(clientConfig),
+		client: openai.NewClient(opts...),
 		config: cfg,
 	}
 }
@@ -52,33 +49,35 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 		opts = &types.ChatOptions{}
 	}
 
-	oaiMessages := make([]oai.ChatCompletionMessage, len(messages))
+	oaiMessages := make([]openai.ChatCompletionMessageParamUnion, len(messages))
 	for i, msg := range messages {
 		oaiMessages[i] = toOpenAIMessage(msg)
 	}
 
-	req := oai.ChatCompletionRequest{
+	req := openai.ChatCompletionNewParams{
 		Model:    getModel(opts),
 		Messages: oaiMessages,
 	}
 
 	if opts.Temperature != nil {
-		req.Temperature = *opts.Temperature
+		req.Temperature = param.NewOpt(float64(*opts.Temperature))
 	}
 	if opts.MaxTokens != nil {
-		req.MaxTokens = *opts.MaxTokens
+		req.MaxTokens = param.NewOpt(int64(*opts.MaxTokens))
 	}
 	if opts.TopP != nil {
-		req.TopP = *opts.TopP
+		req.TopP = param.NewOpt(float64(*opts.TopP))
 	}
 	if len(opts.Stop) > 0 {
-		req.Stop = opts.Stop
+		req.Stop = openai.ChatCompletionNewParamsStopUnion{
+			OfStringArray: opts.Stop,
+		}
 	}
 	if len(opts.Tools) > 0 {
 		req.Tools = toOpenAITools(opts.Tools)
 	}
 
-	resp, err := p.client.CreateChatCompletion(ctx, req)
+	resp, err := p.client.Chat.Completions.New(ctx, req)
 	if err != nil {
 		return nil, mapOpenAIError(err)
 	}
@@ -95,9 +94,9 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 			ToolCalls: fromOpenAIToolCalls(choice.Message.ToolCalls),
 		},
 		Usage: types.Usage{
-			PromptTokens:     resp.Usage.PromptTokens,
-			CompletionTokens: resp.Usage.CompletionTokens,
-			TotalTokens:      resp.Usage.TotalTokens,
+			PromptTokens:     int(resp.Usage.PromptTokens),
+			CompletionTokens: int(resp.Usage.CompletionTokens),
+			TotalTokens:      int(resp.Usage.TotalTokens),
 		},
 		Raw: resp,
 	}, nil
@@ -109,57 +108,53 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 		opts = &types.ChatOptions{}
 	}
 
-	oaiMessages := make([]oai.ChatCompletionMessage, len(messages))
+	oaiMessages := make([]openai.ChatCompletionMessageParamUnion, len(messages))
 	for i, msg := range messages {
 		oaiMessages[i] = toOpenAIMessage(msg)
 	}
 
-	req := oai.ChatCompletionRequest{
+	req := openai.ChatCompletionNewParams{
 		Model:    getModel(opts),
 		Messages: oaiMessages,
-		Stream:   true,
 	}
 
 	if opts.Temperature != nil {
-		req.Temperature = *opts.Temperature
+		req.Temperature = param.NewOpt(float64(*opts.Temperature))
 	}
 	if opts.MaxTokens != nil {
-		req.MaxTokens = *opts.MaxTokens
+		req.MaxTokens = param.NewOpt(int64(*opts.MaxTokens))
 	}
 	if opts.TopP != nil {
-		req.TopP = *opts.TopP
+		req.TopP = param.NewOpt(float64(*opts.TopP))
 	}
 
-	stream, err := p.client.CreateChatCompletionStream(ctx, req)
-	if err != nil {
-		return nil, mapOpenAIError(err)
-	}
+	stream := p.client.Chat.Completions.NewStreaming(ctx, req)
 
 	ch := make(chan types.StreamChunk)
 	go func() {
 		defer close(ch)
-		defer stream.Close()
 
-		for {
-			resp, err := stream.Recv()
-			if err != nil {
-				return
-			}
+		for stream.Next() {
+			chunk := stream.Current()
 
-			if len(resp.Choices) > 0 {
-				choice := resp.Choices[0]
-				chunk := types.StreamChunk{
+			if len(chunk.Choices) > 0 {
+				choice := chunk.Choices[0]
+				streamChunk := types.StreamChunk{
 					Delta:        choice.Delta.Content,
 					FinishReason: string(choice.FinishReason),
-					Raw:          resp,
+					Raw:          chunk,
 				}
 
 				select {
-				case ch <- chunk:
+				case ch <- streamChunk:
 				case <-ctx.Done():
 					return
 				}
 			}
+		}
+
+		if err := stream.Err(); err != nil {
+			// Error occurred during streaming
 		}
 	}()
 
@@ -183,25 +178,33 @@ func (p *Provider) AsGoogle() (interface{}, bool) {
 
 // Helper functions
 
-func toOpenAIMessage(msg types.Message) oai.ChatCompletionMessage {
-	return oai.ChatCompletionMessage{
-		Role:       string(msg.Role),
-		Content:    msg.StringContent(),
-		ToolCalls:  toOpenAIToolCalls(msg.ToolCalls),
-		ToolCallID: msg.ToolCallID,
+func toOpenAIMessage(msg types.Message) openai.ChatCompletionMessageParamUnion {
+	content := msg.StringContent()
+
+	switch msg.Role {
+	case types.RoleSystem:
+		return openai.SystemMessage(content)
+	case types.RoleUser:
+		return openai.UserMessage(content)
+	case types.RoleAssistant:
+		return openai.AssistantMessage(content)
+	case types.RoleTool:
+		return openai.ToolMessage(content, msg.ToolCallID)
+	default:
+		return openai.UserMessage(content)
 	}
 }
 
-func toOpenAIToolCalls(calls []types.ToolCall) []oai.ToolCall {
+func toOpenAIToolCalls(calls []types.ToolCall) []openai.ChatCompletionMessageToolCallParam {
 	if calls == nil {
 		return nil
 	}
-	result := make([]oai.ToolCall, len(calls))
+	result := make([]openai.ChatCompletionMessageToolCallParam, len(calls))
 	for i, call := range calls {
-		result[i] = oai.ToolCall{
-			ID:   call.ID,
-			Type: oai.ToolType(call.Type),
-			Function: oai.FunctionCall{
+		result[i] = openai.ChatCompletionMessageToolCallParam{
+			ID: call.ID,
+			// Type is omitted, defaults to "function"
+			Function: openai.ChatCompletionMessageToolCallFunctionParam{
 				Name:      call.Function.Name,
 				Arguments: call.Function.Arguments,
 			},
@@ -210,7 +213,7 @@ func toOpenAIToolCalls(calls []types.ToolCall) []oai.ToolCall {
 	return result
 }
 
-func fromOpenAIToolCalls(calls []oai.ToolCall) []types.ToolCall {
+func fromOpenAIToolCalls(calls []openai.ChatCompletionMessageToolCall) []types.ToolCall {
 	if calls == nil {
 		return nil
 	}
@@ -228,14 +231,14 @@ func fromOpenAIToolCalls(calls []oai.ToolCall) []types.ToolCall {
 	return result
 }
 
-func toOpenAITools(tools []types.Tool) []oai.Tool {
-	result := make([]oai.Tool, len(tools))
+func toOpenAITools(tools []types.Tool) []openai.ChatCompletionToolParam {
+	result := make([]openai.ChatCompletionToolParam, len(tools))
 	for i, tool := range tools {
-		result[i] = oai.Tool{
-			Type: oai.ToolType(tool.Type),
-			Function: &oai.FunctionDefinition{
+		result[i] = openai.ChatCompletionToolParam{
+			// Type is omitted, defaults to "function"
+			Function: openai.FunctionDefinitionParam{
 				Name:        tool.Function.Name,
-				Description: tool.Function.Description,
+				Description: param.NewOpt(tool.Function.Description),
 				Parameters:  tool.Function.Parameters,
 			},
 		}
@@ -244,10 +247,10 @@ func toOpenAITools(tools []types.Tool) []oai.Tool {
 }
 
 func getModel(opts *types.ChatOptions) string {
-	if opts.Model != "" {
+	if opts != nil && opts.Model != "" {
 		return opts.Model
 	}
-	return oai.GPT4oMini // Default model
+	return "gpt-4o-mini" // Default model
 }
 
 func mapOpenAIError(err error) error {
@@ -255,39 +258,38 @@ func mapOpenAIError(err error) error {
 		return nil
 	}
 
-	// Try to extract APIError details
-	if apiErr, ok := err.(*oai.APIError); ok {
-		codeStr := stringFromInterface(apiErr.Code)
-		switch codeStr {
-		case "rate_limit_exceeded":
-			return &errors.RateLimitError{
-				ProviderError: errors.ProviderError{
-					Provider: providerName,
-					Code:     codeStr,
-					Message:  apiErr.Message,
-					Cause:    err,
-				},
-			}
-		case "invalid_api_key", "authentication_error":
-			return &errors.AuthenticationError{
-				ProviderError: errors.ProviderError{
-					Provider: providerName,
-					Code:     codeStr,
-					Message:  apiErr.Message,
-					Cause:    err,
-				},
-			}
-		case "model_not_found":
-			return &errors.NotFoundError{
-				ProviderError: errors.ProviderError{
-					Provider: providerName,
-					Code:     codeStr,
-					Message:  apiErr.Message,
-					Cause:    err,
-				},
-			}
+	errStr := err.Error()
+
+	// Check for specific error patterns
+	if strings.Contains(errStr, "rate_limit") {
+		return &errors.RateLimitError{
+			ProviderError: errors.ProviderError{
+				Provider: providerName,
+				Code:     "rate_limit_exceeded",
+				Message:  errStr,
+				Cause:    err,
+			},
 		}
-		return errors.Wrap(providerName, codeStr, err)
+	}
+	if strings.Contains(errStr, "authentication") || strings.Contains(errStr, "invalid_api_key") {
+		return &errors.AuthenticationError{
+			ProviderError: errors.ProviderError{
+				Provider: providerName,
+				Code:     "authentication_error",
+				Message:  errStr,
+				Cause:    err,
+			},
+		}
+	}
+	if strings.Contains(errStr, "not_found") || strings.Contains(errStr, "model") {
+		return &errors.NotFoundError{
+			ProviderError: errors.ProviderError{
+				Provider: providerName,
+				Code:     "model_not_found",
+				Message:  errStr,
+				Cause:    err,
+			},
+		}
 	}
 
 	return errors.Wrap(providerName, "unknown", err)
