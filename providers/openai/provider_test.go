@@ -163,30 +163,42 @@ func TestToOpenAITools(t *testing.T) {
 
 func TestGetModel(t *testing.T) {
 	tests := []struct {
-		name     string
-		opts     *types.ChatOptions
-		expected string
+		name        string
+		opts        *types.ChatOptions
+		expected    string
+		expectError bool
 	}{
 		{
-			name:     "nil opts",
-			opts:     nil,
-			expected: "gpt-4o-mini",
+			name:        "nil opts",
+			opts:        nil,
+			expectError: true,
 		},
 		{
-			name:     "empty model",
-			opts:     &types.ChatOptions{},
-			expected: "gpt-4o-mini",
+			name:        "empty model",
+			opts:        &types.ChatOptions{},
+			expectError: true,
 		},
 		{
-			name:     "custom model",
-			opts:     &types.ChatOptions{Model: "gpt-4o"},
-			expected: "gpt-4o",
+			name:        "custom model",
+			opts:        &types.ChatOptions{Model: "gpt-4o"},
+			expected:    "gpt-4o",
+			expectError: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := getModel(tt.opts)
+			got, err := getModel(tt.opts)
+			if tt.expectError {
+				if err == nil {
+					t.Error("Expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("Unexpected error: %v", err)
+				return
+			}
 			if got != tt.expected {
 				t.Errorf("getModel() = %v, want %v", got, tt.expected)
 			}

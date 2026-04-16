@@ -62,8 +62,13 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 	}
 
 	// Build request
+	model, err := getModel(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	req := anthropic.MessageNewParams{
-		Model:     getModel(opts),
+		Model:     model,
 		Messages:  anthropicMessages,
 		MaxTokens: int64(getMaxTokens(opts)),
 	}
@@ -128,8 +133,13 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 	}
 
 	// Build request
+	model, err := getModel(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	req := anthropic.MessageNewParams{
-		Model:     getModel(opts),
+		Model:     model,
 		Messages:  anthropicMessages,
 		MaxTokens: int64(getMaxTokens(opts)),
 	}
@@ -218,15 +228,15 @@ func toAnthropicMessage(msg types.Message) anthropic.MessageParam {
 	}
 }
 
-func getModel(opts *types.ChatOptions) string {
-	if opts.Model != "" {
-		return opts.Model
+func getModel(opts *types.ChatOptions) (string, error) {
+	if opts != nil && opts.Model != "" {
+		return opts.Model, nil
 	}
-	return "claude-3-haiku-20240307" // Default model
+	return "", errors.New(providerName, "missing_model", "model is required")
 }
 
 func getMaxTokens(opts *types.ChatOptions) int {
-	if opts.MaxTokens != nil {
+	if opts != nil && opts.MaxTokens != nil {
 		return *opts.MaxTokens
 	}
 	return 1024 // Default max tokens

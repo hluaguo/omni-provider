@@ -53,7 +53,10 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 		opts = &types.ChatOptions{}
 	}
 
-	model := getModel(opts)
+	model, err := getModel(opts)
+	if err != nil {
+		return nil, err
+	}
 
 	// Convert messages to Google format
 	contents := make([]*genai.Content, 0, len(messages))
@@ -124,7 +127,10 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 		opts = &types.ChatOptions{}
 	}
 
-	model := getModel(opts)
+	model, err := getModel(opts)
+	if err != nil {
+		return nil, err
+	}
 
 	// Convert messages to Google format
 	contents := make([]*genai.Content, 0, len(messages))
@@ -228,11 +234,11 @@ func getSystemContent(messages []types.Message) string {
 	return ""
 }
 
-func getModel(opts *types.ChatOptions) string {
-	if opts.Model != "" {
-		return opts.Model
+func getModel(opts *types.ChatOptions) (string, error) {
+	if opts != nil && opts.Model != "" {
+		return opts.Model, nil
 	}
-	return "gemini-1.5-flash" // Default model
+	return "", errors.New(providerName, "missing_model", "model is required")
 }
 
 func mapGoogleError(err error) error {

@@ -54,8 +54,13 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 		oaiMessages[i] = toOpenAIMessage(msg)
 	}
 
+	model, err := getModel(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	req := openai.ChatCompletionNewParams{
-		Model:    getModel(opts),
+		Model:    model,
 		Messages: oaiMessages,
 	}
 
@@ -113,8 +118,13 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 		oaiMessages[i] = toOpenAIMessage(msg)
 	}
 
+	model, err := getModel(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	req := openai.ChatCompletionNewParams{
-		Model:    getModel(opts),
+		Model:    model,
 		Messages: oaiMessages,
 	}
 
@@ -246,11 +256,11 @@ func toOpenAITools(tools []types.Tool) []openai.ChatCompletionToolParam {
 	return result
 }
 
-func getModel(opts *types.ChatOptions) string {
+func getModel(opts *types.ChatOptions) (string, error) {
 	if opts != nil && opts.Model != "" {
-		return opts.Model
+		return opts.Model, nil
 	}
-	return "gpt-4o-mini" // Default model
+	return "", errors.New(providerName, "missing_model", "model is required")
 }
 
 func mapOpenAIError(err error) error {
