@@ -2,6 +2,8 @@ package google
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"strings"
 
 	"github.com/example/omni-provider/errors"
@@ -66,27 +68,7 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 		}
 	}
 
-	// Build config
-	config := &genai.GenerateContentConfig{}
-	if opts.Temperature != nil {
-		temp := float32(*opts.Temperature)
-		config.Temperature = &temp
-	}
-	if opts.MaxTokens != nil {
-		config.MaxOutputTokens = int32(*opts.MaxTokens)
-	}
-	if opts.TopP != nil {
-		topP := float32(*opts.TopP)
-		config.TopP = &topP
-	}
-
-	// Handle system message
-	systemContent := getSystemContent(messages)
-	if systemContent != "" {
-		config.SystemInstruction = &genai.Content{
-			Parts: []*genai.Part{{Text: systemContent}},
-		}
-	}
+	config := newGenerateContentConfig(messages, opts)
 
 	resp, err := p.client.Models.GenerateContent(ctx, model, contents, config)
 	if err != nil {
@@ -95,10 +77,22 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 
 	// Extract content from response
 	content := ""
+	var toolCalls []types.ToolCall
 	if len(resp.Candidates) > 0 && resp.Candidates[0].Content != nil {
 		for _, part := range resp.Candidates[0].Content.Parts {
 			if part.Text != "" {
 				content += part.Text
+			}
+			if part.FunctionCall != nil {
+				args, _ := json.Marshal(part.FunctionCall.Args)
+				toolCalls = append(toolCalls, types.ToolCall{
+					ID:   part.FunctionCall.ID,
+					Type: "function",
+					Function: types.ToolCallFunction{
+						Name:      part.FunctionCall.Name,
+						Arguments: string(args),
+					},
+				})
 			}
 		}
 	}
@@ -113,8 +107,9 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 
 	return &types.ChatResponse{
 		Message: types.Message{
-			Role:    types.RoleAssistant,
-			Content: content,
+			Role:      types.RoleAssistant,
+			Content:   content,
+			ToolCalls: toolCalls,
 		},
 		Usage: usage,
 		Raw:   resp,
@@ -140,22 +135,7 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 		}
 	}
 
-	// Build config
-	config := &genai.GenerateContentConfig{}
-	if opts.Temperature != nil {
-		temp := float32(*opts.Temperature)
-		config.Temperature = &temp
-	}
-	if opts.MaxTokens != nil {
-		config.MaxOutputTokens = int32(*opts.MaxTokens)
-	}
-
-	systemContent := getSystemContent(messages)
-	if systemContent != "" {
-		config.SystemInstruction = &genai.Content{
-			Parts: []*genai.Part{{Text: systemContent}},
-		}
-	}
+	config := newGenerateContentConfig(messages, opts)
 
 	ch := make(chan types.StreamChunk)
 	go func() {
@@ -163,6 +143,10 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 
 		for resp, err := range p.client.Models.GenerateContentStream(ctx, model, contents, config) {
 			if err != nil {
+				select {
+				case ch <- types.StreamChunk{Err: mapGoogleError(err)}:
+				case <-ctx.Done():
+				}
 				return
 			}
 
@@ -216,22 +200,176 @@ func toGoogleContent(msg types.Message) *genai.Content {
 	if msg.Role == types.RoleAssistant {
 		role = "model"
 	}
+	if msg.Role == types.RoleTool {
+		role = "user"
+	}
 
 	return &genai.Content{
-		Role: role,
-		Parts: []*genai.Part{
-			{Text: msg.StringContent()},
-		},
+		Role:  role,
+		Parts: toGoogleParts(msg),
 	}
 }
 
 func getSystemContent(messages []types.Message) string {
+	var b strings.Builder
 	for _, msg := range messages {
 		if msg.Role == types.RoleSystem {
-			return msg.StringContent()
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(msg.StringContent())
 		}
 	}
-	return ""
+	return b.String()
+}
+
+func newGenerateContentConfig(messages []types.Message, opts *types.ChatOptions) *genai.GenerateContentConfig {
+	config := &genai.GenerateContentConfig{}
+	if opts.Temperature != nil {
+		temp := float32(*opts.Temperature)
+		config.Temperature = &temp
+	}
+	if opts.MaxTokens != nil {
+		config.MaxOutputTokens = int32(*opts.MaxTokens)
+	}
+	if opts.TopP != nil {
+		topP := float32(*opts.TopP)
+		config.TopP = &topP
+	}
+	if len(opts.Stop) > 0 {
+		config.StopSequences = opts.Stop
+	}
+	if len(opts.Tools) > 0 {
+		config.Tools = toGoogleTools(opts.Tools)
+	}
+	if opts.ToolChoice != nil {
+		config.ToolConfig = toGoogleToolConfig(opts.ToolChoice)
+	}
+
+	systemContent := getSystemContent(messages)
+	if systemContent != "" {
+		config.SystemInstruction = &genai.Content{
+			Parts: []*genai.Part{genai.NewPartFromText(systemContent)},
+		}
+	}
+
+	return config
+}
+
+func toGoogleParts(msg types.Message) []*genai.Part {
+	if msg.Role == types.RoleTool {
+		return []*genai.Part{toGoogleFunctionResponsePart(msg)}
+	}
+
+	parts := contentToGoogleParts(msg.Content)
+	for _, call := range msg.ToolCalls {
+		args := map[string]any{}
+		if call.Function.Arguments != "" {
+			_ = json.Unmarshal([]byte(call.Function.Arguments), &args)
+		}
+		part := genai.NewPartFromFunctionCall(call.Function.Name, args)
+		if part.FunctionCall != nil {
+			part.FunctionCall.ID = call.ID
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return []*genai.Part{genai.NewPartFromText("")}
+	}
+	return parts
+}
+
+func contentToGoogleParts(content interface{}) []*genai.Part {
+	switch c := content.(type) {
+	case string:
+		return []*genai.Part{genai.NewPartFromText(c)}
+	case []types.ContentPart:
+		parts := make([]*genai.Part, 0, len(c))
+		for _, part := range c {
+			switch p := part.(type) {
+			case types.TextContent:
+				parts = append(parts, genai.NewPartFromText(p.Text))
+			case types.ImageContent:
+				parts = append(parts, toGoogleImagePart(p))
+			}
+		}
+		return parts
+	default:
+		return nil
+	}
+}
+
+func toGoogleImagePart(image types.ImageContent) *genai.Part {
+	if strings.HasPrefix(image.Source, "http://") || strings.HasPrefix(image.Source, "https://") {
+		return genai.NewPartFromURI(image.Source, image.MediaType)
+	}
+	data := image.Source
+	if strings.HasPrefix(data, "data:") {
+		if comma := strings.Index(data, ","); comma >= 0 {
+			data = data[comma+1:]
+		}
+	}
+	decoded, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		decoded = []byte(data)
+	}
+	return genai.NewPartFromBytes(decoded, image.MediaType)
+}
+
+func toGoogleFunctionResponsePart(msg types.Message) *genai.Part {
+	response := map[string]any{"output": msg.StringContent()}
+	var parsed any
+	if err := json.Unmarshal([]byte(msg.StringContent()), &parsed); err == nil {
+		if object, ok := parsed.(map[string]any); ok {
+			response = object
+		}
+	}
+	part := genai.NewPartFromFunctionResponse(msg.ToolCallID, response)
+	if part.FunctionResponse != nil {
+		part.FunctionResponse.ID = msg.ToolCallID
+	}
+	return part
+}
+
+func toGoogleTools(tools []types.Tool) []*genai.Tool {
+	declarations := make([]*genai.FunctionDeclaration, 0, len(tools))
+	for _, tool := range tools {
+		declarations = append(declarations, &genai.FunctionDeclaration{
+			Name:                 tool.Function.Name,
+			Description:          tool.Function.Description,
+			ParametersJsonSchema: tool.Function.Parameters,
+		})
+	}
+	return []*genai.Tool{{FunctionDeclarations: declarations}}
+}
+
+func toGoogleToolConfig(choice interface{}) *genai.ToolConfig {
+	cfg := &genai.ToolConfig{FunctionCallingConfig: &genai.FunctionCallingConfig{}}
+	switch c := choice.(type) {
+	case string:
+		switch c {
+		case "auto":
+			cfg.FunctionCallingConfig.Mode = genai.FunctionCallingConfigModeAuto
+		case "none":
+			cfg.FunctionCallingConfig.Mode = genai.FunctionCallingConfigModeNone
+		case "any", "required":
+			cfg.FunctionCallingConfig.Mode = genai.FunctionCallingConfigModeAny
+		default:
+			return nil
+		}
+	case types.ToolChoice:
+		cfg.FunctionCallingConfig.Mode = genai.FunctionCallingConfigModeAny
+		cfg.FunctionCallingConfig.AllowedFunctionNames = []string{c.Function.Name}
+	case *types.ToolChoice:
+		if c == nil {
+			return nil
+		}
+		cfg.FunctionCallingConfig.Mode = genai.FunctionCallingConfigModeAny
+		cfg.FunctionCallingConfig.AllowedFunctionNames = []string{c.Function.Name}
+	default:
+		return nil
+	}
+	return cfg
 }
 
 func getModel(opts *types.ChatOptions) (string, error) {
