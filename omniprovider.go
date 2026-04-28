@@ -28,10 +28,10 @@
 package omniprovider
 
 import (
-	"github.com/example/omni-provider/providers/anthropic"
-	"github.com/example/omni-provider/providers/google"
-	"github.com/example/omni-provider/providers/openai"
-	"github.com/example/omni-provider/types"
+	"github.com/hluaguo/omni-provider/providers/anthropic"
+	"github.com/hluaguo/omni-provider/providers/google"
+	"github.com/hluaguo/omni-provider/providers/openai"
+	"github.com/hluaguo/omni-provider/types"
 )
 
 // Re-export types for convenience

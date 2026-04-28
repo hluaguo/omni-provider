@@ -22,4 +22,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Complete test suite
 - Usage examples for basic, streaming, and multi-provider scenarios
 
-[0.1.0]: https://github.com/example/omni-provider/releases/tag/v0.1.0
+[0.1.0]: https://github.com/hluaguo/omni-provider/releases/tag/v0.1.0

@@ -9,8 +9,8 @@ import (
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
-	"github.com/example/omni-provider/errors"
-	"github.com/example/omni-provider/types"
+	"github.com/hluaguo/omni-provider/errors"
+	"github.com/hluaguo/omni-provider/types"
 )
 
 const providerName = "anthropic"

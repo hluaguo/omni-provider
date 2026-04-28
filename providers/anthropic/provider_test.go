@@ -3,7 +3,7 @@ package anthropic
 import (
 	"testing"
 
-	"github.com/example/omni-provider/types"
+	"github.com/hluaguo/omni-provider/types"
 )
 
 func TestToAnthropicMessage(t *testing.T) {

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/example/omni-provider/errors"
-	"github.com/example/omni-provider/types"
+	"github.com/hluaguo/omni-provider/errors"
+	"github.com/hluaguo/omni-provider/types"
 	"google.golang.org/genai"
 )
 

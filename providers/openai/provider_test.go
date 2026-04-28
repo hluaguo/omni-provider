@@ -3,7 +3,7 @@ package openai
 import (
 	"testing"
 
-	"github.com/example/omni-provider/types"
+	"github.com/hluaguo/omni-provider/types"
 	"github.com/openai/openai-go"
 )
 

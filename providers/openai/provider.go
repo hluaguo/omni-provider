@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/example/omni-provider/errors"
-	"github.com/example/omni-provider/types"
+	"github.com/hluaguo/omni-provider/errors"
+	"github.com/hluaguo/omni-provider/types"
 	"github.com/openai/openai-go"
 	"github.com/openai/openai-go/option"
 	"github.com/openai/openai-go/packages/param"

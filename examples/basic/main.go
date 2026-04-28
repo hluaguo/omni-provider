@@ -6,7 +6,7 @@ import (
 	"log"
 	"os"
 
-	omniprovider "github.com/example/omni-provider"
+	omniprovider "github.com/hluaguo/omni-provider"
 )
 
 func main() {

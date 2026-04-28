@@ -3,7 +3,7 @@ package omniprovider
 import (
 	"testing"
 
-	"github.com/example/omni-provider/providers/openai"
+	"github.com/hluaguo/omni-provider/providers/openai"
 )
 
 func TestFactory_RegisterOpenAI(t *testing.T) {

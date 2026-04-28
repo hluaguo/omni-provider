@@ -3,7 +3,7 @@ package google
 import (
 	"testing"
 
-	"github.com/example/omni-provider/types"
+	"github.com/hluaguo/omni-provider/types"
 )
 
 func TestToGoogleContent(t *testing.T) {

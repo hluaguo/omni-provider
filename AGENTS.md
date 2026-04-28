@@ -87,7 +87,7 @@ type ChatResponse struct {
 ### Basic Usage
 
 ```go
-import omniprovider "github.com/example/omni-provider"
+import omniprovider "github.com/hluaguo/omni-provider"
 
 provider := omniprovider.New(omniprovider.Config{
     Provider: "openai",
@@ -201,7 +201,7 @@ Keep dependencies minimal:
 All errors extend `ProviderError`:
 
 ```go
-import "github.com/example/omni-provider/errors"
+import "github.com/hluaguo/omni-provider/errors"
 
 switch err.(type) {
 case *errors.RateLimitError:

@@ -1,4 +1,4 @@
-module github.com/example/omni-provider
+module github.com/hluaguo/omni-provider
 
 go 1.25.7
 
