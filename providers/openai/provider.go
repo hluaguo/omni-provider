@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/example/omni-provider/errors"
@@ -59,28 +60,7 @@ func (p *Provider) Chat(ctx context.Context, messages []types.Message, opts *typ
 		return nil, err
 	}
 
-	req := openai.ChatCompletionNewParams{
-		Model:    model,
-		Messages: oaiMessages,
-	}
-
-	if opts.Temperature != nil {
-		req.Temperature = param.NewOpt(float64(*opts.Temperature))
-	}
-	if opts.MaxTokens != nil {
-		req.MaxTokens = param.NewOpt(int64(*opts.MaxTokens))
-	}
-	if opts.TopP != nil {
-		req.TopP = param.NewOpt(float64(*opts.TopP))
-	}
-	if len(opts.Stop) > 0 {
-		req.Stop = openai.ChatCompletionNewParamsStopUnion{
-			OfStringArray: opts.Stop,
-		}
-	}
-	if len(opts.Tools) > 0 {
-		req.Tools = toOpenAITools(opts.Tools)
-	}
+	req := newChatCompletionParams(model, oaiMessages, opts)
 
 	resp, err := p.client.Chat.Completions.New(ctx, req)
 	if err != nil {
@@ -123,20 +103,7 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 		return nil, err
 	}
 
-	req := openai.ChatCompletionNewParams{
-		Model:    model,
-		Messages: oaiMessages,
-	}
-
-	if opts.Temperature != nil {
-		req.Temperature = param.NewOpt(float64(*opts.Temperature))
-	}
-	if opts.MaxTokens != nil {
-		req.MaxTokens = param.NewOpt(int64(*opts.MaxTokens))
-	}
-	if opts.TopP != nil {
-		req.TopP = param.NewOpt(float64(*opts.TopP))
-	}
+	req := newChatCompletionParams(model, oaiMessages, opts)
 
 	stream := p.client.Chat.Completions.NewStreaming(ctx, req)
 
@@ -164,7 +131,10 @@ func (p *Provider) Stream(ctx context.Context, messages []types.Message, opts *t
 		}
 
 		if err := stream.Err(); err != nil {
-			// Error occurred during streaming
+			select {
+			case ch <- types.StreamChunk{Err: mapOpenAIError(err)}:
+			case <-ctx.Done():
+			}
 		}
 	}()
 
@@ -189,20 +159,110 @@ func (p *Provider) AsGoogle() (interface{}, bool) {
 // Helper functions
 
 func toOpenAIMessage(msg types.Message) openai.ChatCompletionMessageParamUnion {
-	content := msg.StringContent()
-
 	switch msg.Role {
 	case types.RoleSystem:
-		return openai.SystemMessage(content)
+		return openai.SystemMessage(toOpenAITextContent(msg.Content))
 	case types.RoleUser:
-		return openai.UserMessage(content)
+		return toOpenAIUserMessage(msg.Content)
 	case types.RoleAssistant:
-		return openai.AssistantMessage(content)
+		if len(msg.ToolCalls) == 0 {
+			return openai.AssistantMessage(toOpenAITextContent(msg.Content))
+		}
+		return openai.ChatCompletionMessageParamUnion{
+			OfAssistant: &openai.ChatCompletionAssistantMessageParam{
+				Content: openai.ChatCompletionAssistantMessageParamContentUnion{
+					OfString: param.NewOpt(toOpenAITextContent(msg.Content)),
+				},
+				ToolCalls: toOpenAIToolCalls(msg.ToolCalls),
+			},
+		}
 	case types.RoleTool:
-		return openai.ToolMessage(content, msg.ToolCallID)
+		return openai.ToolMessage(toOpenAITextContent(msg.Content), msg.ToolCallID)
 	default:
-		return openai.UserMessage(content)
+		return toOpenAIUserMessage(msg.Content)
 	}
+}
+
+func newChatCompletionParams(model string, messages []openai.ChatCompletionMessageParamUnion, opts *types.ChatOptions) openai.ChatCompletionNewParams {
+	req := openai.ChatCompletionNewParams{
+		Model:    model,
+		Messages: messages,
+	}
+
+	if opts.Temperature != nil {
+		req.Temperature = param.NewOpt(float64(*opts.Temperature))
+	}
+	if opts.MaxTokens != nil {
+		req.MaxTokens = param.NewOpt(int64(*opts.MaxTokens))
+	}
+	if opts.TopP != nil {
+		req.TopP = param.NewOpt(float64(*opts.TopP))
+	}
+	if len(opts.Stop) > 0 {
+		req.Stop = openai.ChatCompletionNewParamsStopUnion{
+			OfStringArray: opts.Stop,
+		}
+	}
+	if len(opts.Tools) > 0 {
+		req.Tools = toOpenAITools(opts.Tools)
+	}
+	if opts.ToolChoice != nil {
+		req.ToolChoice = toOpenAIToolChoice(opts.ToolChoice)
+	}
+
+	return req
+}
+
+func toOpenAITextContent(content interface{}) string {
+	switch c := content.(type) {
+	case string:
+		return c
+	case []types.ContentPart:
+		var b strings.Builder
+		for _, part := range c {
+			if text, ok := part.(types.TextContent); ok {
+				b.WriteString(text.Text)
+			}
+		}
+		return b.String()
+	default:
+		return ""
+	}
+}
+
+func toOpenAIUserMessage(content interface{}) openai.ChatCompletionMessageParamUnion {
+	parts, ok := toOpenAIUserContentParts(content)
+	if ok {
+		return openai.UserMessage(parts)
+	}
+	return openai.UserMessage(toOpenAITextContent(content))
+}
+
+func toOpenAIUserContentParts(content interface{}) ([]openai.ChatCompletionContentPartUnionParam, bool) {
+	parts, ok := content.([]types.ContentPart)
+	if !ok {
+		return nil, false
+	}
+
+	result := make([]openai.ChatCompletionContentPartUnionParam, 0, len(parts))
+	for _, part := range parts {
+		switch p := part.(type) {
+		case types.TextContent:
+			result = append(result, openai.TextContentPart(p.Text))
+		case types.ImageContent:
+			result = append(result, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
+				URL: imageSourceForOpenAI(p),
+			}))
+		}
+	}
+	return result, true
+}
+
+func imageSourceForOpenAI(image types.ImageContent) string {
+	if image.MediaType == "" || strings.HasPrefix(image.Source, "http://") || strings.HasPrefix(image.Source, "https://") || strings.HasPrefix(image.Source, "data:") {
+		return image.Source
+	}
+	return fmt.Sprintf("data:%s;base64,%s", image.MediaType, image.Source)
 }
 
 func toOpenAIToolCalls(calls []types.ToolCall) []openai.ChatCompletionMessageToolCallParam {
@@ -254,6 +314,26 @@ func toOpenAITools(tools []types.Tool) []openai.ChatCompletionToolParam {
 		}
 	}
 	return result
+}
+
+func toOpenAIToolChoice(choice interface{}) openai.ChatCompletionToolChoiceOptionUnionParam {
+	switch c := choice.(type) {
+	case string:
+		return openai.ChatCompletionToolChoiceOptionUnionParam{OfAuto: param.NewOpt(c)}
+	case types.ToolChoice:
+		return openai.ChatCompletionToolChoiceOptionParamOfChatCompletionNamedToolChoice(openai.ChatCompletionNamedToolChoiceFunctionParam{
+			Name: c.Function.Name,
+		})
+	case *types.ToolChoice:
+		if c == nil {
+			return openai.ChatCompletionToolChoiceOptionUnionParam{}
+		}
+		return openai.ChatCompletionToolChoiceOptionParamOfChatCompletionNamedToolChoice(openai.ChatCompletionNamedToolChoiceFunctionParam{
+			Name: c.Function.Name,
+		})
+	default:
+		return openai.ChatCompletionToolChoiceOptionUnionParam{}
+	}
 }
 
 func getModel(opts *types.ChatOptions) (string, error) {

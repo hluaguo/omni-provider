@@ -19,6 +19,7 @@ type StreamChunk struct {
 	Delta        string      `json:"delta"`           // Text delta
 	FinishReason string      `json:"finish_reason"`   // stop, length, etc.
 	Usage        *Usage      `json:"usage,omitempty"` // Usage may be present in final chunk
+	Err          error       `json:"-"`               // Non-nil when streaming failed
 	Raw          interface{} `json:"-"`               // Provider-native chunk
 }
 
